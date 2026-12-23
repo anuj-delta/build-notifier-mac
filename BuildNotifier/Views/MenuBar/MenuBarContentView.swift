@@ -887,41 +887,49 @@ struct ApprovalRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "pause.circle.fill")
-                .foregroundStyle(MenuPalette.approval)
-                .frame(width: 14, height: 14)
-                .padding(.top, 2)
+            Button(action: onOpen) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "pause.circle.fill")
+                        .foregroundStyle(MenuPalette.approval)
+                        .frame(width: 14, height: 14)
+                        .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    RepositoryPathLabel(
-                        organization: approval.build.projectOrganizationName,
-                        repository: approval.build.projectRepositoryName,
-                        repositoryFont: .system(size: 13, weight: .semibold),
-                        organizationFont: .system(size: 13, weight: .medium),
-                        repositoryColor: MenuPalette.ink,
-                        organizationColor: MenuPalette.mutedInk,
-                        truncationMode: .middle
-                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            RepositoryPathLabel(
+                                organization: approval.build.projectOrganizationName,
+                                repository: approval.build.projectRepositoryName,
+                                repositoryFont: .system(size: 13, weight: .semibold),
+                                organizationFont: .system(size: 13, weight: .medium),
+                                repositoryColor: MenuPalette.ink,
+                                organizationColor: MenuPalette.mutedInk,
+                                truncationMode: .middle
+                            )
 
-                    if isAutoApproveArmed {
-                        Text("Armed")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(AppChrome.accent)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(AppChrome.accentSoft)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            if isAutoApproveArmed {
+                                Text("Armed")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(AppChrome.accent)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(AppChrome.accentSoft)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                        }
+
+                        Text("\(approval.build.branch ?? "unknown") • \(approval.jobName)")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(MenuPalette.mutedInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                Text("\(approval.build.branch ?? "unknown") • \(approval.jobName)")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(MenuPalette.mutedInk)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("Open in CircleCI")
 
             Button("Reject") {
                 onReject()

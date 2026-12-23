@@ -24,7 +24,13 @@ final class AppState {
     /// Workflows the user canceled. They read as canceled before CircleCI reports it.
     private(set) var canceledWorkflowIds: Set<String> = [] { didSet { updateBuildActivity() } }
     var workflowApprovalSupport: [String: Bool] = [:]
-    var armedAutoApprovals: [String: ArmedAutoApproval] = [:]
+    /// Keyed by workflow id, and saved so a restart does not drop them.
+    var armedAutoApprovals: [String: ArmedAutoApproval] = [:] {
+        didSet {
+            guard armedAutoApprovals != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(armedAutoApprovals), forKey: Self.armedAutoApprovalsKey)
+        }
+    }
     var notifiedApprovals: Set<String> = []
     var notifiedSuccessWorkflows: Set<String> = []
     var notifiedFailedWorkflows: Set<String> = []
@@ -467,7 +473,7 @@ final class AppState {
 
     func initialize() async {
         workflowApprovalSupport.removeAll()
-        armedAutoApprovals.removeAll()
+        restoreArmedAutoApprovals()
         restoreDeployedBranches()
         await NotificationManager.shared.requestAuthorization()
         NotificationManager.shared.setupNotificationCategories()
@@ -756,13 +762,16 @@ final class AppState {
         workflowApprovalSupport.merge(supportByWorkflowId) { _, new in new }
     }
 
-    func canAutoApprove(_ build: Build) -> Bool {
-        guard !build.buildStatus.isTerminal,
-              let workflowId = build.workflows?.workflowId else {
-            return false
-        }
+    private static let armedAutoApprovalsKey = "armedAutoApprovals"
 
-        return workflowApprovalSupport[workflowId] == true
+    func restoreArmedAutoApprovals() {
+        guard let data = UserDefaults.standard.data(forKey: Self.armedAutoApprovalsKey) else { return }
+        armedAutoApprovals = (try? JSONDecoder().decode([String: ArmedAutoApproval].self, from: data)) ?? [:]
+    }
+
+    func canAutoApprove(_ build: Build) -> Bool {
+        guard let workflowId = build.workflows?.workflowId else { return false }
+        return workflowApprovalSupport[workflowId] == true && !isCanceled(build)
     }
 
     func armAutoApprove(for build: Build) {

@@ -103,7 +103,7 @@ struct PendingApproval: Identifiable, Equatable {
     }
 }
 
-struct ArmedAutoApproval: Identifiable, Equatable {
+struct ArmedAutoApproval: Identifiable, Equatable, Codable {
     let workflowId: String
     let buildId: String
     let buildNumber: Int
