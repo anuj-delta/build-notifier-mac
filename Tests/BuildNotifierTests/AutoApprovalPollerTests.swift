@@ -253,6 +253,25 @@ final class AutoApprovalPollerTests: XCTestCase {
         XCTAssertNotNil(appState.armedAutoApprovals["workflow-1"])
     }
 
+    /// Once the jobs in front of a gate finish, the build on the row reads as success.
+    func testGateBehindAFinishedBuildCanBeArmed() async {
+        var approvedJobIds: [String] = []
+        let gate = makeApprovalGate(id: "gate-1", status: "on_hold")
+        let poller = AutoApprovalPoller(
+            fetchWorkflowJobs: { _ in [gate] },
+            approvePendingJob: { _, id in approvedJobIds.append(id) },
+            sendAutoApprovedNotification: { _, _, _ in },
+            requestBuildRefresh: { _ in }
+        )
+        let appState = AppState(autoApprovalPoller: poller)
+        appState.recordWorkflowApprovalSupport(workflowId: "workflow-1", jobs: [gate])
+
+        appState.armAutoApprove(for: makeBuild(status: "success"))
+        await poller.checkNow()
+
+        XCTAssertEqual(approvedJobIds, ["gate-1"])
+    }
+
     func testArmAutoApproveRequiresConfirmedApprovalSupport() {
         let poller = AutoApprovalPoller(
             fetchWorkflowJobs: { _ in [] },
@@ -268,7 +287,8 @@ final class AutoApprovalPollerTests: XCTestCase {
 
 private func makeBuild(
     workflowId: String = "workflow-1",
-    buildNum: Int = 42
+    buildNum: Int = 42,
+    status: String = "running"
 ) -> Build {
     Build(
         vcsUrl: "https://github.com/org/repo",
@@ -289,9 +309,9 @@ private func makeBuild(
         buildTimeMillis: nil,
         username: "org",
         reponame: "repo",
-        lifecycle: "running",
+        lifecycle: status == "running" ? "running" : "finished",
         outcome: nil,
-        status: "running",
+        status: status,
         retryOf: nil,
         workflows: WorkflowInfo(
             jobName: "deploy",

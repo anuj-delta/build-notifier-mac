@@ -757,12 +757,8 @@ final class AppState {
     }
 
     func canAutoApprove(_ build: Build) -> Bool {
-        guard !build.buildStatus.isTerminal,
-              let workflowId = build.workflows?.workflowId else {
-            return false
-        }
-
-        return workflowApprovalSupport[workflowId] == true
+        guard let workflowId = build.workflows?.workflowId else { return false }
+        return workflowApprovalSupport[workflowId] == true && !isCanceled(build)
     }
 
     func armAutoApprove(for build: Build) {
