@@ -14,6 +14,7 @@ struct BranchRow: View {
     let activity: BranchActivity
     let currentUser: User?
     let resolvedWorkflowStatus: String?
+    let isCanceled: Bool
     let canAutoApprove: Bool
     let isAutoApproveArmed: Bool
     let deployBadges: [DeployBadge]
@@ -147,11 +148,16 @@ struct BranchRow: View {
             guard let deployment = newestDeployment?.deployment else { return .neutral }
             return RowStatus(deployment.deploymentStatus)
         }
+        if isCanceled { return .canceled }
         if let resolvedWorkflowStatus,
            let v2Status = RowStatus(circleCIWorkflowStatus: resolvedWorkflowStatus) {
             return v2Status
         }
         return RowStatus(build.buildStatus)
+    }
+
+    private func buildStatus(of build: Build) -> BuildStatus {
+        isCanceled ? .canceled : build.buildStatus
     }
 
     /// Fixed-width leading column so status glyphs line up across every row and
@@ -228,7 +234,7 @@ struct BranchRow: View {
     private var trailingActions: some View {
         HStack(spacing: 8) {
             if let build {
-                if build.buildStatus.isFailure {
+                if buildStatus(of: build).isFailure {
                     RowActionButton(
                         systemName: "arrow.clockwise",
                         title: "Retry"
@@ -260,7 +266,7 @@ struct BranchRow: View {
                     }
                 }
 
-                if build.buildStatus.isRunning {
+                if buildStatus(of: build).isRunning {
                     RowActionButton(
                         systemName: "xmark.circle",
                         title: "Cancel",
@@ -294,8 +300,8 @@ struct BranchRow: View {
 
     private var hasActions: Bool {
         guard let build else { return commitUrl != nil }
-        return build.buildStatus.isFailure
-            || build.buildStatus.isRunning
+        return buildStatus(of: build).isFailure
+            || buildStatus(of: build).isRunning
             || canAutoApprove
             || isAutoApproveArmed
             || canRedeploy
@@ -314,8 +320,8 @@ struct BranchRow: View {
         guard let build else { return false }
         return status != .onHold
             && !status.isInProgress
-            && !build.buildStatus.isRunning
-            && !build.buildStatus.isPending
+            && !buildStatus(of: build).isRunning
+            && !buildStatus(of: build).isPending
             && !activity.branch.isEmpty
     }
 

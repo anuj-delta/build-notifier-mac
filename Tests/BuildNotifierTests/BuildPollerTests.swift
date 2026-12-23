@@ -550,6 +550,79 @@ final class BuildPollerTests: XCTestCase {
         return appState.pendingApprovals.map(\.workflowId)
     }
 
+    // MARK: - Cancel
+
+    private func makeCancelState(workflowStatus: String) async -> (appState: AppState, build: Build) {
+        let build = makeRunningV1Build(branch: "main", workflowId: "wf-main")
+        let gate = WorkflowJob(
+            id: "gate", name: "deploy-approval", projectSlug: nil, status: "on_hold", type: "approval",
+            approvedBy: nil, startedAt: nil, stoppedAt: nil, jobNumber: nil
+        )
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in [build] },
+            fetchWorkflowJobs: { _ in [gate] },
+            fetchWorkflow: { WorkflowDetails(id: $0, name: "build-and-deploy", status: workflowStatus, pipelineId: nil) },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+        appState.postTriggerRefreshDelays = []
+        await poller.checkNow()
+        return (appState, build)
+    }
+
+    func testCancelShowsBeforeCircleCIAnswersAndSurvivesAStalePoll() async {
+        let (appState, build) = await makeCancelState(workflowStatus: "running")
+        XCTAssertTrue(appState.hasActiveBuildActivity)
+        appState.sendCancel = { [unowned appState] _ in
+            await MainActor.run {
+                XCTAssertTrue(appState.isCanceled(build))
+                XCTAssertFalse(appState.hasActiveBuildActivity)
+            }
+        }
+
+        await appState.cancelBuild(build)
+        await appState.poller.checkNow()
+
+        XCTAssertTrue(appState.isCanceled(build))
+        XCTAssertFalse(appState.hasActiveBuildActivity)
+        XCTAssertTrue(appState.pendingApprovals.isEmpty)
+    }
+
+    func testRefusedCancelRestoresTheBuildAndReportsTheError() async {
+        let (appState, build) = await makeCancelState(workflowStatus: "running")
+        appState.sendCancel = { _ in throw CircleCIError.httpError(403, "Permission denied") }
+
+        await appState.cancelBuild(build)
+        await appState.poller.checkNow()
+
+        XCTAssertFalse(appState.isCanceled(build))
+        XCTAssertTrue(appState.hasActiveBuildActivity)
+        XCTAssertEqual(appState.pendingApprovals.count, 1)
+        XCTAssertNotNil(appState.error)
+    }
+
+    func testWorkflowThatFinishedBeforeTheCancelShowsItsRealResult() async {
+        let (appState, build) = await makeCancelState(workflowStatus: "success")
+        appState.sendCancel = { _ in }
+
+        await appState.cancelBuild(build)
+        await appState.poller.checkNow()
+
+        XCTAssertFalse(appState.isCanceled(build))
+    }
+
+    func testUnconfirmedCancelExpires() async throws {
+        let (appState, build) = await makeCancelState(workflowStatus: "running")
+        appState.sendCancel = { _ in }
+        appState.cancelConfirmationTimeout = 0.05
+
+        await appState.cancelBuild(build)
+        XCTAssertTrue(appState.isCanceled(build))
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertFalse(appState.isCanceled(build))
+    }
+
     func testAllModeStillReturnsAllRecentBuilds() async throws {
         let builds = [
             makeBuild(buildNum: 530, branch: "main", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-main"),

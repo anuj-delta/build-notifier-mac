@@ -21,6 +21,8 @@ final class AppState {
     var projects: [Project] = []
     var buildsByProject: [String: [Build]] = [:] { didSet { updateBuildActivity() } }
     var pendingApprovals: [PendingApproval] = []
+    /// Workflows the user canceled. They read as canceled before CircleCI reports it.
+    private(set) var canceledWorkflowIds: Set<String> = [] { didSet { updateBuildActivity() } }
     var workflowApprovalSupport: [String: Bool] = [:]
     var armedAutoApprovals: [String: ArmedAutoApproval] = [:]
     var notifiedApprovals: Set<String> = []
@@ -155,7 +157,7 @@ final class AppState {
     private(set) var hasActiveBuildActivity = false
 
     private func updateBuildActivity() {
-        let active = buildsByProject.values.contains { $0.contains { $0.buildStatus.isRunning } }
+        let active = buildsByProject.values.contains { $0.contains { $0.buildStatus.isRunning && !isCanceled($0) } }
             || deploymentsByProject.values.contains { $0.contains { $0.deploymentStatus.isRunning } }
         if active != hasActiveBuildActivity { hasActiveBuildActivity = active }
     }
@@ -624,13 +626,45 @@ final class AppState {
     
     func cancelBuild(_ build: Build) async {
         guard let workflowId = build.workflows?.workflowId else { return }
+        await cancel(workflowId: workflowId)
+    }
 
+    func isCanceled(_ build: Build) -> Bool {
+        build.workflows?.workflowId.map(canceledWorkflowIds.contains) ?? false
+    }
+
+    /// Overridable in tests.
+    var sendCancel: (String) async throws -> Void = { try await CircleCIAPI.shared.cancelWorkflow(workflowId: $0) }
+    var cancelConfirmationTimeout: TimeInterval = 60
+
+    /// Shows the workflow as canceled at once, and takes that back if CircleCI refuses the
+    /// cancel or does not confirm it in time.
+    private func cancel(workflowId: String) async {
+        canceledWorkflowIds.insert(workflowId)
+        pendingApprovals.removeAll { $0.workflowId == workflowId }
+        cancelAutoApprove(forWorkflowId: workflowId)
+        refreshDeploySpinner()
         do {
-            try await CircleCIAPI.shared.cancelWorkflow(workflowId: workflowId)
-            poller.poll()
+            try await sendCancel(workflowId)
         } catch {
+            canceledWorkflowIds.remove(workflowId)
             reportError(error)
+            poller.poll()
+            return
         }
+        schedulePostTriggerRefresh()
+        Task { [weak self, cancelConfirmationTimeout] in
+            try? await Task.sleep(for: .seconds(cancelConfirmationTimeout))
+            guard let self, self.workflowStatusByWorkflowId[workflowId] != "canceled" else { return }
+            self.canceledWorkflowIds.remove(workflowId)
+            self.refreshDeploySpinner()
+        }
+    }
+
+    /// A workflow can finish before the cancel reaches it, and then its real result shows.
+    func dropCancellations(endedOtherwise workflowIds: Set<String>) {
+        guard !canceledWorkflowIds.isDisjoint(with: workflowIds) else { return }
+        canceledWorkflowIds.subtract(workflowIds)
     }
     
     func triggerDeployment(project: WatchedProject, branch: String, env: String) async throws -> TriggeredPipeline {
@@ -695,14 +729,7 @@ final class AppState {
     }
 
     func rejectApproval(_ approval: PendingApproval) async {
-        pendingApprovals.removeAll { $0.workflowId == approval.workflowId }
-        cancelAutoApprove(forWorkflowId: approval.workflowId)
-        do {
-            try await CircleCIAPI.shared.cancelWorkflow(workflowId: approval.workflowId)
-        } catch {
-            reportError(error)
-        }
-        poller.poll()
+        await cancel(workflowId: approval.workflowId)
     }
 
     func recordWorkflowApprovalSupport(workflowId: String, jobs: [WorkflowJob]) {

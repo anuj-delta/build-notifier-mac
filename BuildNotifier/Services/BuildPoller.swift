@@ -297,7 +297,7 @@ final class BuildPoller: ObservableObject {
 
         // Update state
         appState.buildsByProject = newBuildsByProject
-        appState.pendingApprovals = newPendingApprovals
+        appState.pendingApprovals = newPendingApprovals.filter { !appState.canceledWorkflowIds.contains($0.workflowId) }
         appState.mergeWorkflowApprovalSupport(workflowApprovalSupport)
         self.cachedPipelineIdByWorkflowId = mergedWorkflowPipelineIds
         self.cachedActorByPipelineId = mergedPipelineActors
@@ -344,6 +344,9 @@ final class BuildPoller: ObservableObject {
         var mergedStatuses = appState.workflowStatusByWorkflowId.filter { representativeWorkflowIds.contains($0.key) }
         mergedStatuses.merge(resolvedStatuses) { _, new in new }
         appState.workflowStatusByWorkflowId = mergedStatuses
+        appState.dropCancellations(endedOtherwise: Set(resolvedStatuses.filter {
+            $0.value != "canceled" && Self.terminalWorkflowStatuses.contains($0.value)
+        }.keys))
 
         let watchedProjectSlugs = Set(watchedProjects.map(\.slug))
         baselinedProjectSlugs.formIntersection(watchedProjectSlugs)
