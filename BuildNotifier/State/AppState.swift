@@ -398,8 +398,23 @@ final class AppState {
     /// The branch currently live on each deploy environment per project, resolved during
     /// polling from the authoritative v2 workflow rollup status (the same status CircleCI's
     /// own pipeline list shows). Keyed by environment, then project slug. Populated by
-    /// `BuildPoller`.
-    var deployedBranchBySlugByEnv: [DeployEnvironment: [String: String]] = [:]
+    /// `BuildPoller`, and saved so the badges show before the first poll after a launch.
+    var deployedBranchBySlugByEnv: [DeployEnvironment: [String: String]] = [:] {
+        didSet {
+            guard deployedBranchBySlugByEnv != oldValue else { return }
+            let saved = Dictionary(uniqueKeysWithValues: deployedBranchBySlugByEnv.map { ($0.key.rawValue, $0.value) })
+            UserDefaults.standard.set(saved, forKey: Self.deployedBranchesKey)
+        }
+    }
+
+    private static let deployedBranchesKey = "deployedBranches"
+
+    func restoreDeployedBranches() {
+        let saved = UserDefaults.standard.dictionary(forKey: Self.deployedBranchesKey) as? [String: [String: String]] ?? [:]
+        for env in DeployEnvironment.allCases {
+            deployedBranchBySlugByEnv[env] = saved[env.rawValue]
+        }
+    }
 
     /// The branch with an in-flight deploy to each environment per project (its deploy
     /// workflow is still running, not held or terminal). Keyed by environment, then
@@ -453,6 +468,7 @@ final class AppState {
     func initialize() async {
         workflowApprovalSupport.removeAll()
         armedAutoApprovals.removeAll()
+        restoreDeployedBranches()
         await NotificationManager.shared.requestAuthorization()
         NotificationManager.shared.setupNotificationCategories()
 
@@ -774,6 +790,7 @@ final class AppState {
         pendingApprovals = []
         workflowApprovalSupport = [:]
         armedAutoApprovals = [:]
+        deployedBranchBySlugByEnv = [:]
         preferences.watchedProjects = []
         preferences.save()
         regroupCards()
