@@ -24,7 +24,13 @@ final class AppState {
     /// Workflows the user canceled. They read as canceled before CircleCI reports it.
     private(set) var canceledWorkflowIds: Set<String> = [] { didSet { updateBuildActivity() } }
     var workflowApprovalSupport: [String: Bool] = [:]
-    var armedAutoApprovals: [String: ArmedAutoApproval] = [:]
+    /// Keyed by workflow id, and saved so a restart does not drop them.
+    var armedAutoApprovals: [String: ArmedAutoApproval] = [:] {
+        didSet {
+            guard armedAutoApprovals != oldValue else { return }
+            UserDefaults.standard.set(try? JSONEncoder().encode(armedAutoApprovals), forKey: Self.armedAutoApprovalsKey)
+        }
+    }
     var notifiedApprovals: Set<String> = []
     var notifiedSuccessWorkflows: Set<String> = []
     var notifiedFailedWorkflows: Set<String> = []
@@ -467,7 +473,7 @@ final class AppState {
 
     func initialize() async {
         workflowApprovalSupport.removeAll()
-        armedAutoApprovals.removeAll()
+        restoreArmedAutoApprovals()
         restoreDeployedBranches()
         await NotificationManager.shared.requestAuthorization()
         NotificationManager.shared.setupNotificationCategories()
@@ -754,6 +760,13 @@ final class AppState {
 
     func mergeWorkflowApprovalSupport(_ supportByWorkflowId: [String: Bool]) {
         workflowApprovalSupport.merge(supportByWorkflowId) { _, new in new }
+    }
+
+    private static let armedAutoApprovalsKey = "armedAutoApprovals"
+
+    func restoreArmedAutoApprovals() {
+        guard let data = UserDefaults.standard.data(forKey: Self.armedAutoApprovalsKey) else { return }
+        armedAutoApprovals = (try? JSONDecoder().decode([String: ArmedAutoApproval].self, from: data)) ?? [:]
     }
 
     func canAutoApprove(_ build: Build) -> Bool {

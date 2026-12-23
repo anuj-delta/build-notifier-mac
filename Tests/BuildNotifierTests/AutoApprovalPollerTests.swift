@@ -5,6 +5,7 @@ import XCTest
 final class AutoApprovalPollerTests: XCTestCase {
     override func tearDown() {
         UserDefaults.standard.removeObject(forKey: "UserPreferences")
+        UserDefaults.standard.removeObject(forKey: "armedAutoApprovals")
         super.tearDown()
     }
 
@@ -42,7 +43,40 @@ final class AutoApprovalPollerTests: XCTestCase {
         XCTAssertNotNil(appState.armedAutoApprovals["workflow-2"])
     }
 
-    func testSessionOnlyAutoApprovalsAreNotPersistedInPreferences() {
+    func testArmedApprovalSurvivesARestartAndStillApproves() async {
+        var approvedJobIds: [String] = []
+        let gate = makeApprovalGate(id: "gate-1", status: "on_hold")
+        let previous = AppState(autoApprovalPoller: AutoApprovalPoller(fetchWorkflowJobs: { _ in [] }, approvePendingJob: { _, _ in }))
+        previous.recordWorkflowApprovalSupport(workflowId: "workflow-1", jobs: [gate])
+        previous.armAutoApprove(for: makeBuild())
+
+        let poller = AutoApprovalPoller(
+            fetchWorkflowJobs: { _ in [gate] },
+            approvePendingJob: { _, id in approvedJobIds.append(id) },
+            sendAutoApprovedNotification: { _, _, _ in },
+            requestBuildRefresh: { _ in }
+        )
+        let restarted = AppState(autoApprovalPoller: poller)
+        restarted.restoreArmedAutoApprovals()
+        XCTAssertEqual(restarted.armedAutoApprovals, previous.armedAutoApprovals)
+        await poller.checkNow()
+
+        XCTAssertEqual(approvedJobIds, ["gate-1"])
+    }
+
+    func testCanceledArmDoesNotComeBackAfterARestart() {
+        let previous = AppState(autoApprovalPoller: AutoApprovalPoller(fetchWorkflowJobs: { _ in [] }, approvePendingJob: { _, _ in }))
+        previous.recordWorkflowApprovalSupport(workflowId: "workflow-1", jobs: [makeApprovalGate(status: "on_hold")])
+        previous.armAutoApprove(for: makeBuild())
+        previous.cancelAutoApprove(forWorkflowId: "workflow-1")
+
+        let restarted = AppState()
+        restarted.restoreArmedAutoApprovals()
+
+        XCTAssertTrue(restarted.armedAutoApprovals.isEmpty)
+    }
+
+    func testAutoApprovalsAreNotPartOfPreferences() {
         let poller = AutoApprovalPoller(
             fetchWorkflowJobs: { _ in [] },
             approvePendingJob: { _, _ in }
