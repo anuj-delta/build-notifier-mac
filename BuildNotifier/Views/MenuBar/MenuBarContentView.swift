@@ -511,6 +511,7 @@ struct MenuBarContentView: View {
             deployedBranchesByEnv: card.circleCI.map { appState.deployedBranchesByEnv(forSlug: $0.slug) } ?? [:],
             deployingBranchesByEnv: card.circleCI.map { appState.deployingBranchesByEnv(forSlug: $0.slug) } ?? [:],
             workflowStatusByWorkflowId: appState.workflowStatusByWorkflowId,
+            canceledWorkflowIds: appState.canceledWorkflowIds,
             approvalCapableWorkflowIds: appState.approvalCapableWorkflowIds,
             armedAutoApprovalWorkflowIds: appState.armedAutoApprovalWorkflowIds,
             onRetry: { build in

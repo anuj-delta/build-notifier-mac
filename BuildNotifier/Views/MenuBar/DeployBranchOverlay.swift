@@ -29,8 +29,23 @@ struct DeployBranchOverlay: View {
         _branch = State(initialValue: branch)
     }
 
+    private var input: String {
+        branch.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var resolvedBranch: Result<String, Error> {
+        Result {
+            try PullRequestLink.branch(
+                for: input,
+                project: project,
+                builds: appState.buildsByProject[project.slug] ?? []
+            )
+        }
+    }
+
     private var canDeploy: Bool {
-        !branch.trimmingCharacters(in: .whitespaces).isEmpty && !isSubmitting
+        guard !input.isEmpty, !isSubmitting, case .success = resolvedBranch else { return false }
+        return true
     }
 
     var body: some View {
@@ -59,10 +74,13 @@ struct DeployBranchOverlay: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    field(label: "Branch", field: .branch) {
-                        TextField("feature/my-branch", text: $branch)
-                            .focused($focusedField, equals: .branch)
-                            .onSubmit { if canDeploy { deploy() } }
+                    VStack(alignment: .leading, spacing: 6) {
+                        field(label: "Branch", field: .branch, hint: "or pull request link") {
+                            TextField("feature/my-branch", text: $branch)
+                                .focused($focusedField, equals: .branch)
+                                .onSubmit { if canDeploy { deploy() } }
+                        }
+                        resolvedBranchLabel
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
@@ -100,6 +118,26 @@ struct DeployBranchOverlay: View {
         .task {
             focusedField = .branch
             await placeCaretAfterBranch()
+        }
+    }
+
+    @ViewBuilder
+    private var resolvedBranchLabel: some View {
+        switch resolvedBranch {
+        case .success(let name) where name != input:
+            Text("Deploys \(name)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppChrome.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(name)
+        case .failure(let error):
+            Text(error.localizedDescription)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AppChrome.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        default:
+            EmptyView()
         }
     }
 
@@ -215,8 +253,7 @@ struct DeployBranchOverlay: View {
     }
 
     private func deploy() {
-        guard canDeploy else { return }
-        let branchName = branch.trimmingCharacters(in: .whitespaces)
+        guard canDeploy, let branchName = try? resolvedBranch.get() else { return }
         let envName = env.rawValue
         focusedField = nil
         isSubmitting = true

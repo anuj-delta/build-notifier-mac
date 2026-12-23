@@ -6,6 +6,7 @@ struct RepoCardSection: View {
     let deployedBranchesByEnv: [DeployEnvironment: String]
     let deployingBranchesByEnv: [DeployEnvironment: String]
     let workflowStatusByWorkflowId: [String: String]
+    let canceledWorkflowIds: Set<String>
     let approvalCapableWorkflowIds: Set<String>
     let armedAutoApprovalWorkflowIds: Set<String>
     let onRetry: (Build) -> Void
@@ -140,13 +141,15 @@ struct RepoCardSection: View {
                 VStack(spacing: 2) {
                     ForEach(card.branches) { activity in
                         let workflowId = activity.build?.workflows?.workflowId
+                        let isCanceled = workflowId.map { canceledWorkflowIds.contains($0) } ?? false
                         BranchRow(
                             activity: activity,
                             currentUser: currentUser,
                             resolvedWorkflowStatus: workflowId.flatMap { workflowStatusByWorkflowId[$0] },
-                            canAutoApprove: workflowId.map { approvalCapableWorkflowIds.contains($0) } ?? false,
+                            isCanceled: isCanceled,
+                            canAutoApprove: !isCanceled && workflowId.map { approvalCapableWorkflowIds.contains($0) } == true,
                             isAutoApproveArmed: workflowId.map { armedAutoApprovalWorkflowIds.contains($0) } ?? false,
-                            deployBadges: deployBadges(for: activity.branch),
+                            deployBadges: deployBadges(for: activity.branch, isCanceled: isCanceled),
                             onRetry: { withBuild(activity, onRetry) },
                             onCancel: { withBuild(activity, onCancel) },
                             onRedeploy: { withBuild(activity, onRedeploy) },
@@ -173,10 +176,10 @@ struct RepoCardSection: View {
 
     /// Deploy badges for a branch, in a stable order. An in-flight deploy takes precedence over
     /// a live one for the same environment so the row reads as "deploying".
-    private func deployBadges(for branch: String) -> [DeployBadge] {
+    private func deployBadges(for branch: String, isCanceled: Bool) -> [DeployBadge] {
         guard !branch.isEmpty else { return [] }
         return DeployEnvironment.allCases.compactMap { env in
-            if deployingBranchesByEnv[env] == branch { return DeployBadge(env: env, isDeploying: true) }
+            if !isCanceled, deployingBranchesByEnv[env] == branch { return DeployBadge(env: env, isDeploying: true) }
             if deployedBranchesByEnv[env] == branch { return DeployBadge(env: env, isDeploying: false) }
             return nil
         }
