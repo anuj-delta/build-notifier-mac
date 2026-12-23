@@ -147,6 +147,23 @@ final class DevnetDeployTests: XCTestCase {
         XCTAssertEqual(DeployHold.newest(holds).map(\.approval.build.buildNum), [1312, 1300])
     }
 
+    // MARK: - Saved live branches
+
+    func testLiveBranchesSurviveARelaunch() {
+        let live: [DeployEnvironment: [String: String]] = [.devnet: [slug: "develop"], .sigma: [slug: "feat/x"]]
+        let previous = makeAppState(builds: [])
+        previous.deployedBranchBySlugByEnv = live
+
+        let relaunched = makeAppState(builds: [])
+        relaunched.restoreDeployedBranches()
+        XCTAssertEqual(relaunched.deployedBranchBySlugByEnv, live)
+
+        relaunched.deployedBranchBySlugByEnv = [:]
+        let signedOut = makeAppState(builds: [])
+        signedOut.restoreDeployedBranches()
+        XCTAssertEqual(signedOut.deployedBranchBySlugByEnv, [:])
+    }
+
     // MARK: - markBranchDeployed baseline
 
     func testRedeployBaselinesExistingSuccessfulWorkflows() {

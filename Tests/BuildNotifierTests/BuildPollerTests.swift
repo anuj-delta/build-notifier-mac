@@ -550,6 +550,104 @@ final class BuildPollerTests: XCTestCase {
         return appState.pendingApprovals.map(\.workflowId)
     }
 
+    // MARK: - Polls that do not finish
+
+    func testFailedStatusFetchKeepsTheDeployingBadge() async {
+        var isFailing = false
+        let build = makeBuild(buildNum: 11, branch: "develop", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-run")
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in [build] },
+            fetchWorkflowJobs: { _ in [Self.runningJob] },
+            fetchWorkflow: { id in
+                if isFailing { throw CircleCIError.rateLimited }
+                return WorkflowDetails(id: id, name: "build-and-deploy", status: "running", pipelineId: nil)
+            },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+        await poller.checkNow()
+        XCTAssertEqual(appState.deployingBranch(forSlug: Self.slug, env: .devnet), "develop")
+
+        isFailing = true
+        await poller.checkNow()
+
+        XCTAssertEqual(appState.deployingBranch(forSlug: Self.slug, env: .devnet), "develop")
+    }
+
+    func testFailedBuildFetchKeepsTheDeployingBadge() async {
+        var isFailing = false
+        let build = makeBuild(buildNum: 11, branch: "develop", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-run")
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in
+                if isFailing { throw CircleCIError.rateLimited }
+                return [build]
+            },
+            fetchWorkflowJobs: { _ in [Self.runningJob] },
+            fetchWorkflow: { id in
+                if isFailing { throw CircleCIError.rateLimited }
+                return WorkflowDetails(id: id, name: "build-and-deploy", status: "running", pipelineId: nil)
+            },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+        await poller.checkNow()
+
+        isFailing = true
+        await poller.checkNow()
+
+        XCTAssertEqual(appState.deployingBranch(forSlug: Self.slug, env: .devnet), "develop")
+    }
+
+    func testPollSlowerThanTheIntervalStillFinishes() async throws {
+        let build = makeBuild(buildNum: 11, branch: "develop", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-run")
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in
+                try await Task.sleep(for: .milliseconds(200))
+                return [build]
+            },
+            fetchWorkflowJobs: { _ in [Self.runningJob] },
+            fetchWorkflow: { WorkflowDetails(id: $0, name: "build-and-deploy", status: "running", pipelineId: nil) },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+
+        poller.startPolling(interval: 0.05)
+        try await Task.sleep(for: .milliseconds(500))
+        poller.stopPolling()
+
+        XCTAssertEqual(appState.deployingBranch(forSlug: Self.slug, env: .devnet), "develop")
+    }
+
+    func testCanceledPollKeepsBadgesAndApprovals() async throws {
+        var isSlow = false
+        let build = makeBuild(buildNum: 11, branch: "develop", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-run")
+        let gate = WorkflowJob(
+            id: "gate", name: "deploy-approval", projectSlug: nil, status: "on_hold", type: "approval",
+            approvedBy: nil, startedAt: nil, stoppedAt: nil, jobNumber: nil
+        )
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in [build] },
+            fetchWorkflowJobs: { _ in
+                if isSlow { try await Task.sleep(for: .seconds(5)) }
+                return [gate]
+            },
+            fetchWorkflow: { WorkflowDetails(id: $0, name: "build-and-deploy", status: "running", pipelineId: nil) },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+        await poller.checkNow()
+        XCTAssertEqual(appState.pendingApprovals.count, 1)
+
+        isSlow = true
+        poller.poll()
+        try await Task.sleep(for: .milliseconds(50))
+        poller.stopPolling()
+        try await Task.sleep(for: .milliseconds(100))
+
+        XCTAssertEqual(appState.pendingApprovals.count, 1)
+        XCTAssertEqual(appState.deployingBranch(forSlug: Self.slug, env: .devnet), "develop")
+    }
+
     // MARK: - Cancel
 
     private func makeCancelState(workflowStatus: String) async -> (appState: AppState, build: Build) {
