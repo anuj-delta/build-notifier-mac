@@ -124,8 +124,10 @@ final class BuildPoller: ObservableObject {
 
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+                // Wait instead of calling `poll()`, which cancels a poll slower than the interval.
+                await self.pollTask?.value
                 if Task.isCancelled { break }
-                self.poll()
+                await self.performPoll()
             }
         }
     }
@@ -287,6 +289,9 @@ final class BuildPoller: ObservableObject {
             }
         }
         
+        // Every request of a canceled poll fails, so its results would clear the badges and approvals.
+        guard !Task.isCancelled else { return }
+
         // A failed fetch must not read as "no builds", so keep the last known builds for
         // any project this poll could not reach.
         for project in watchedProjects where newBuildsByProject[project.slug] == nil {
@@ -312,15 +317,17 @@ final class BuildPoller: ObservableObject {
             buildsByProject: newBuildsByProject,
             productionBranches: appState.preferences.productionBranches
         )
+        guard !Task.isCancelled else { return }
         for (env, bySlug) in resolvedDeploys.deployed {
             appState.deployedBranchBySlugByEnv[env, default: [:]].merge(bySlug) { _, new in new }
         }
-        // Replace in-flight state only for projects actually polled this cycle: a project whose
-        // build fetch failed keeps its prior deploying badge instead of flickering off, while a
-        // finished or failed deploy on a polled project clears at once.
-        let polledSlugs = Set(newBuildsByProject.keys)
+        // Replace in-flight state only where this poll has an answer: a project whose build or
+        // workflow status fetch failed keeps its prior deploying badge instead of flickering off,
+        // while a finished or failed deploy clears at once.
+        let polledSlugs = Set(successfulResults.map(\.slug))
         for env in DeployEnvironment.allCases {
-            var bySlug = (appState.deployingBranchBySlugByEnv[env] ?? [:]).filter { !polledSlugs.contains($0.key) }
+            let answeredSlugs = polledSlugs.subtracting(resolvedDeploys.unknown[env] ?? [])
+            var bySlug = (appState.deployingBranchBySlugByEnv[env] ?? [:]).filter { !answeredSlugs.contains($0.key) }
             for (slug, branch) in resolvedDeploys.deploying[env] ?? [:] {
                 bySlug[slug] = branch
             }
@@ -387,13 +394,17 @@ final class BuildPoller: ObservableObject {
 
     /// For each environment and project, the branch live there (newest deploy workflow whose
     /// v2 rollup status is `success`) and the branch mid-deploy (newest deploy workflow that
-    /// is still in flight). v1.1 can't distinguish a pending deploy from a finished one, so the
+    /// is still in flight). `unknown` lists the projects where a status fetch failed. v1.1 can't distinguish a pending deploy from a finished one, so the
     /// checks run against the workflow status CircleCI itself reports.
     private func resolveDeployedBranches(
         buildsByProject: [String: [Build]],
         productionBranches: [String]
-    ) async -> (deployed: [DeployEnvironment: [String: String]], deploying: [DeployEnvironment: [String: String]]) {
-        typealias Resolved = (env: DeployEnvironment, slug: String, deployed: String?, deploying: String?)
+    ) async -> (
+        deployed: [DeployEnvironment: [String: String]],
+        deploying: [DeployEnvironment: [String: String]],
+        unknown: [DeployEnvironment: Set<String>]
+    ) {
+        typealias Resolved = (env: DeployEnvironment, slug: String, deployed: String?, deploying: String?, isUnknown: Bool)
         return await withTaskGroup(of: Resolved?.self) { group in
             for env in DeployEnvironment.allCases {
                 for (slug, builds) in buildsByProject {
@@ -404,8 +415,10 @@ final class BuildPoller: ObservableObject {
                     group.addTask { @MainActor in
                         var deployed: String?
                         var deploying: String?
+                        var isUnknown = false
                         for candidate in candidates.prefix(Self.maxDeployWorkflowChecks) {
                             let status = await self.workflowStatus(candidate.workflowId)
+                            if status == nil { isUnknown = true }
                             if deploying == nil, let status, Self.inProgressWorkflowStatuses.contains(status) {
                                 deploying = candidate.branch
                             }
@@ -417,19 +430,21 @@ final class BuildPoller: ObservableObject {
                         if deployed == nil, candidates.count > Self.maxDeployWorkflowChecks {
                             print("[BuildPoller] \(slug): no successful \(env.label) deploy in newest \(Self.maxDeployWorkflowChecks) workflows; older ones not probed")
                         }
-                        if deployed == nil, deploying == nil { return nil }
-                        return (env, slug, deployed, deploying)
+                        if deployed == nil, deploying == nil, !isUnknown { return nil }
+                        return (env, slug, deployed, deploying, isUnknown)
                     }
                 }
             }
             var deployed: [DeployEnvironment: [String: String]] = [:]
             var deploying: [DeployEnvironment: [String: String]] = [:]
+            var unknown: [DeployEnvironment: Set<String>] = [:]
             for await found in group {
                 guard let found else { continue }
                 if let branch = found.deployed { deployed[found.env, default: [:]][found.slug] = branch }
                 if let branch = found.deploying { deploying[found.env, default: [:]][found.slug] = branch }
+                if found.isUnknown { unknown[found.env, default: []].insert(found.slug) }
             }
-            return (deployed, deploying)
+            return (deployed, deploying, unknown)
         }
     }
 
