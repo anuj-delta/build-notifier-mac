@@ -473,6 +473,83 @@ final class BuildPollerTests: XCTestCase {
         XCTAssertEqual(appState.pendingApprovals.map(\.jobName), ["deploy-approval-ind-rails"])
     }
 
+    func testOnlyTheNewestWaitingWorkflowIsListedPerBranch() async {
+        let listed = await pendingWorkflowIds(
+            builds: [(532, "wf-3"), (531, "wf-2"), (530, "wf-1")],
+            approved: []
+        )
+        XCTAssertEqual(listed, ["wf-3"])
+    }
+
+    func testApprovingTheNewestDoesNotBringBackOlderGates() async {
+        let listed = await pendingWorkflowIds(
+            builds: [(533, "wf-3"), (532, "wf-3"), (531, "wf-2"), (530, "wf-1")],
+            approved: ["wf-3"]
+        )
+        XCTAssertEqual(listed, [])
+    }
+
+    func testLateDeployOfAnOlderWorkflowKeepsTheNewestGate() async {
+        let listed = await pendingWorkflowIds(
+            builds: [(533, "wf-1"), (531, "wf-2"), (530, "wf-1")],
+            approved: ["wf-1"]
+        )
+        XCTAssertEqual(listed, ["wf-2"])
+    }
+
+    func testRejectingTheNewestListsTheNextGate() async {
+        let listed = await pendingWorkflowIds(
+            builds: [(532, "wf-3"), (531, "wf-2"), (530, "wf-1")],
+            approved: [],
+            canceled: ["wf-3"]
+        )
+        XCTAssertEqual(listed, ["wf-2"])
+    }
+
+    func testSameGateNameInAnotherWorkflowStaysListed() async {
+        let listed = await pendingWorkflowIds(
+            builds: [(532, "wf-sigma"), (531, "wf-devnet")],
+            approved: [],
+            workflowNames: ["wf-sigma": "sigma-manual-deploy", "wf-devnet": "devnet-manual-deploy"]
+        )
+        XCTAssertEqual(listed, ["wf-sigma", "wf-devnet"])
+    }
+
+    private func pendingWorkflowIds(
+        builds: [(num: Int, workflowId: String)],
+        approved: Set<String>,
+        canceled: Set<String> = [],
+        workflowNames: [String: String] = [:]
+    ) async -> [String] {
+        let builds = builds.map {
+            makeBuild(buildNum: $0.num, branch: "main", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: $0.workflowId, workflowName: workflowNames[$0.workflowId] ?? "build-and-deploy")
+        }
+        let poller = BuildPoller(
+            fetchBuilds: { _, _, _, _ in builds },
+            fetchWorkflowJobs: { workflowId in
+                let isApproved = approved.contains(workflowId)
+                return [
+                    WorkflowJob(
+                        id: "gate-\(workflowId)",
+                        name: "deploy-approval",
+                        projectSlug: nil,
+                        status: canceled.contains(workflowId) ? "canceled" : isApproved ? "success" : "on_hold",
+                        type: "approval",
+                        approvedBy: isApproved ? "user-1" : nil,
+                        startedAt: nil,
+                        stoppedAt: nil,
+                        jobNumber: nil
+                    )
+                ]
+            },
+            fetchWorkflow: { WorkflowDetails(id: $0, name: "build-and-deploy", status: "on_hold", pipelineId: nil) },
+            fetchPipeline: { Self.makePipeline(id: $0, actorLogin: "test-author") }
+        )
+        let appState = makeAppState(poller: poller, followMode: .all)
+        await poller.checkNow()
+        return appState.pendingApprovals.map(\.workflowId)
+    }
+
     func testAllModeStillReturnsAllRecentBuilds() async throws {
         let builds = [
             makeBuild(buildNum: 530, branch: "main", committerName: "GitHub", committerEmail: "noreply@github.com", workflowId: "wf-main"),

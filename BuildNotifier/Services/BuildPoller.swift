@@ -750,6 +750,8 @@ final class BuildPoller: ObservableObject {
             .contains { identities.contains($0) }
     }
 
+    /// Lists each gate once per branch and workflow name. A gate waiting on an older workflow is dropped when a
+    /// newer workflow waits on, or has passed, the same gate.
     private nonisolated static func fetchApprovals(
         for builds: [Build],
         fetchWorkflowJobs: (String) async throws -> [WorkflowJob]
@@ -757,7 +759,20 @@ final class BuildPoller: ObservableObject {
         var approvals: [PendingApproval] = []
         var approvalSupport: [String: Bool] = [:]
         var checkedWorkflowIds = Set<String>()
+        var newestByGate: [String: (workflowId: String, firstBuildNum: Int)] = [:]
         let recentBuilds = builds.prefix(20)
+
+        // An old workflow approved late owns the highest build number, so workflows are
+        // ordered by their first build.
+        var firstBuildNums: [String: Int] = [:]
+        for build in builds {
+            guard let workflowId = build.workflows?.workflowId else { continue }
+            firstBuildNums[workflowId] = min(firstBuildNums[workflowId] ?? .max, build.buildNum)
+        }
+
+        func gate(_ jobName: String, on build: Build, workflowId: String) -> String {
+            "\(build.branch ?? workflowId)#\(build.workflows?.workflowName ?? "")#\(jobName)"
+        }
 
         for build in recentBuilds {
             guard let workflowId = build.workflows?.workflowId,
@@ -770,15 +785,25 @@ final class BuildPoller: ObservableObject {
                 let jobs = try await fetchWorkflowJobs(workflowId)
                 approvalSupport[workflowId] = jobs.contains(where: \.canStillRequireApproval)
 
-                for job in jobs where job.isPendingApproval {
-                    approvals.append(PendingApproval(workflowId: workflowId, job: job, build: build))
+                let firstBuildNum = firstBuildNums[workflowId] ?? build.buildNum
+                for job in jobs where job.isPendingApproval || job.isApproved {
+                    let key = gate(job.name, on: build, workflowId: workflowId)
+                    if firstBuildNum > newestByGate[key]?.firstBuildNum ?? .min {
+                        newestByGate[key] = (workflowId, firstBuildNum)
+                    }
+                    if job.isPendingApproval {
+                        approvals.append(PendingApproval(workflowId: workflowId, job: job, build: build))
+                    }
                 }
             } catch {
                 continue
             }
         }
 
-        return (approvals, approvalSupport)
+        let latest = approvals.filter {
+            newestByGate[gate($0.jobName, on: $0.build, workflowId: $0.workflowId)]?.workflowId == $0.workflowId
+        }
+        return (latest, approvalSupport)
     }
 
     private nonisolated static func wasPreviouslyVisible(_ build: Build, in previousBuilds: [Build]) -> Bool {
